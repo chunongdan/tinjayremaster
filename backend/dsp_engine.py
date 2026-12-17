@@ -1,7 +1,8 @@
-"""Offline CPU DSP mastering engine for Tín Jay Remaster Cloud (system tempfile)."""
+"""Offline CPU DSP mastering engine for Tín Jay Remaster Cloud (low-RAM optimized for 512MB Render Free)."""
 
 from __future__ import annotations
 
+import gc
 import math
 import subprocess
 from datetime import datetime
@@ -47,7 +48,7 @@ def decode_to_48k_stereo(
     temp_wav_path: Path,
     ffmpeg_exe: str,
 ) -> tuple[np.ndarray, int, dict[str, Any]]:
-    """Decode any supported audio file (MP3/WAV/etc.) to 48kHz stereo float64."""
+    """Decode any supported audio file (MP3/WAV/etc.) to 48kHz stereo float32."""
     _run_ffmpeg(
         ffmpeg_exe,
         [
@@ -69,15 +70,15 @@ def decode_to_48k_stereo(
         "Không thể giải mã file âm thanh bằng FFmpeg",
     )
 
-    audio, sr = sf.read(str(temp_wav_path), dtype="float64", always_2d=True)
+    audio, sr = sf.read(str(temp_wav_path), dtype="float32", always_2d=True)
     if audio.shape[0] == 0:
         raise ValueError("File âm thanh rỗng hoặc không có dữ liệu audio hợp lệ.")
     if audio.shape[1] == 1:
         audio = np.repeat(audio, 2, axis=1)
     elif audio.shape[1] > 2:
-        audio = audio[:, :2]
+        audio = np.ascontiguousarray(audio[:, :2], dtype=np.float32)
 
-    audio = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0)
+    np.nan_to_num(audio, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
     duration_sec = float(audio.shape[0] / sr)
     return audio, sr, {"duration_sec": duration_sec, "samples": int(audio.shape[0])}
 
@@ -87,7 +88,7 @@ def measure_lufs(audio: np.ndarray, sr: int) -> float:
     min_samples = int(sr * 0.5)
     sample_audio = audio
     if audio.shape[0] < min_samples:
-        pad = np.zeros((min_samples - audio.shape[0], audio.shape[1]), dtype=np.float64)
+        pad = np.zeros((min_samples - audio.shape[0], audio.shape[1]), dtype=np.float32)
         sample_audio = np.vstack([audio, pad])
 
     meter = pyln.Meter(sr)
@@ -97,36 +98,53 @@ def measure_lufs(audio: np.ndarray, sr: int) -> float:
     return round(lufs, 2)
 
 
-def measure_true_peak_dbtp(audio: np.ndarray) -> float:
-    """Measure 4x oversampled True Peak in dBTP."""
-    if audio.shape[0] == 0:
+def measure_true_peak_dbtp(audio: np.ndarray, chunk_samples: int = 96000) -> float:
+    """Measure 4x oversampled True Peak in dBTP using small chunks (low RAM)."""
+    n = audio.shape[0]
+    if n == 0:
         return -70.0
-    oversampled = signal.resample_poly(audio, up=4, down=1, axis=0)
-    peak = float(np.max(np.abs(oversampled)))
-    dbtp = 20.0 * math.log10(max(peak, 1e-12))
+
+    # 96000 samples = 2 seconds @ 48kHz -> ~3MB temp buffer instead of ~900MB
+    overlap = 64
+    max_peak = 0.0
+    for start in range(0, n, chunk_samples):
+        end = min(n, start + chunk_samples)
+        c_start = max(0, start - overlap)
+        c_end = min(n, end + overlap)
+        chunk = audio[c_start:c_end]
+        oversampled = signal.resample_poly(chunk, up=4, down=1, axis=0)
+        p = float(np.max(np.abs(oversampled)))
+        if p > max_peak:
+            max_peak = p
+        del oversampled
+
+    dbtp = 20.0 * math.log10(max(max_peak, 1e-12))
     return round(dbtp, 2)
 
 
 def measure_dynamic_range_db(audio: np.ndarray, sr: int) -> float:
-    """Compute TT-DR style dynamic range (peak vs top-20% loudest 3s RMS blocks)."""
-    if audio.shape[0] == 0:
+    """Compute TT-DR style dynamic range block-by-block without copying full array."""
+    n = audio.shape[0]
+    if n == 0:
         return 0.0
 
     block_len = max(1, int(sr * 3))
-    num_blocks = max(1, audio.shape[0] // block_len)
+    num_blocks = max(1, n // block_len)
 
     if num_blocks == 1:
-        rms = float(np.sqrt(np.mean(audio ** 2)))
+        rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
         peak = float(np.max(np.abs(audio)))
         if rms < 1e-12 or peak < 1e-12:
             return 0.0
         dr = 20.0 * math.log10(peak) - 20.0 * math.log10(rms)
         return round(float(np.clip(dr, 0.0, 30.0)), 2)
 
-    trimmed = audio[: num_blocks * block_len]
-    blocks = trimmed.reshape(num_blocks, block_len, audio.shape[1])
-    block_rms = np.sqrt(np.mean(blocks ** 2, axis=(1, 2)))
-    block_peaks = np.max(np.abs(blocks), axis=(1, 2))
+    block_rms = np.empty(num_blocks, dtype=np.float64)
+    block_peaks = np.empty(num_blocks, dtype=np.float64)
+    for i in range(num_blocks):
+        blk = audio[i * block_len : (i + 1) * block_len]
+        block_rms[i] = math.sqrt(float(np.mean(np.square(blk, dtype=np.float32))))
+        block_peaks[i] = float(np.max(np.abs(blk)))
 
     sorted_rms = np.sort(block_rms)[::-1]
     top_count = max(1, int(math.ceil(0.2 * len(sorted_rms))))
@@ -154,6 +172,7 @@ def compute_spectrum(audio: np.ndarray, sr: int, num_bands: int = 64) -> dict[st
         noverlap=nperseg // 2,
         scaling="spectrum",
     )
+    del mono
 
     centers = np.geomspace(25.0, 19000.0, num_bands)
     log_centers = np.log10(centers)
@@ -182,11 +201,12 @@ def compute_spectrum(audio: np.ndarray, sr: int, num_bands: int = 64) -> dict[st
 
 
 def compute_waveform_peaks(audio: np.ndarray, num_buckets: int = 220) -> list[float]:
-    """Compute normalized peak envelope buckets for waveform display."""
-    mono = np.max(np.abs(audio), axis=1)
-    if len(mono) == 0:
+    """Compute normalized peak envelope buckets without allocating full mono copy."""
+    n = audio.shape[0]
+    if n == 0:
         return [0.0] * num_buckets
-    if len(mono) < num_buckets:
+    if n < num_buckets:
+        mono = np.max(np.abs(audio), axis=1)
         padded = np.interp(
             np.linspace(0, len(mono) - 1, num_buckets),
             np.arange(len(mono)),
@@ -194,8 +214,8 @@ def compute_waveform_peaks(audio: np.ndarray, num_buckets: int = 220) -> list[fl
         )
         return [round(float(np.clip(v, 0.0, 1.0)), 4) for v in padded]
 
-    edges = np.linspace(0, len(mono), num_buckets + 1, dtype=int)
-    peaks = [float(np.max(mono[edges[i] : edges[i + 1]])) for i in range(num_buckets)]
+    edges = np.linspace(0, n, num_buckets + 1, dtype=int)
+    peaks = [float(np.max(np.abs(audio[edges[i] : edges[i + 1]]))) for i in range(num_buckets)]
     return [round(float(np.clip(v, 0.0, 1.0)), 4) for v in peaks]
 
 
@@ -206,61 +226,82 @@ def apply_ms_stereo_width(
     crossover_hz: float = 140.0,
     strict_mono_low: bool = False,
 ) -> np.ndarray:
-    """Adjust stereo width above crossover_hz while keeping sub-bass phase-coherent or strict mono."""
+    """Adjust stereo width above crossover_hz in-place style (float32, low RAM)."""
     if not strict_mono_low and abs(width_percent - 100.0) < 0.5:
         return audio
 
     sos = signal.butter(4, float(crossover_hz), btype="lowpass", fs=sr, output="sos")
-    low = signal.sosfiltfilt(sos, audio, axis=0)
-    high = audio - low
+    low = signal.sosfiltfilt(sos, audio, axis=0).astype(np.float32, copy=False)
+    # High band stored directly back into audio to avoid extra full copy
+    audio -= low
 
-    low_mid = 0.5 * (low[:, 0] + low[:, 1])
-    low_side = 0.5 * (low[:, 0] - low[:, 1])
-    if strict_mono_low:
-        low_side_scale = 0.0
-    else:
-        low_side_scale = 0.7 if width_percent > 100.0 else min(1.0, width_percent / 100.0)
-    low_out = np.column_stack([low_mid + low_side * low_side_scale, low_mid - low_side * low_side_scale])
-
+    low_side_scale = (
+        0.0
+        if strict_mono_low
+        else (0.7 if width_percent > 100.0 else min(1.0, width_percent / 100.0))
+    )
     scale = float(np.clip(width_percent / 100.0, 0.0, 1.8))
-    high_mid = 0.5 * (high[:, 0] + high[:, 1])
-    high_side = 0.5 * (high[:, 0] - high[:, 1]) * scale
-    high_out = np.column_stack([high_mid + high_side, high_mid - high_side])
 
-    return low_out + high_out
+    # Process in 10s chunks to keep temporary arrays tiny
+    chunk_size = sr * 10
+    n = audio.shape[0]
+    for start in range(0, n, chunk_size):
+        end = min(n, start + chunk_size)
+        l_ch = low[start:end, 0]
+        r_ch = low[start:end, 1]
+        l_mid = 0.5 * (l_ch + r_ch)
+        l_side = 0.5 * (l_ch - r_ch) * low_side_scale
+
+        h_l = audio[start:end, 0]
+        h_r = audio[start:end, 1]
+        h_mid = 0.5 * (h_l + h_r)
+        h_side = 0.5 * (h_l - h_r) * scale
+
+        audio[start:end, 0] = (l_mid + l_side) + (h_mid + h_side)
+        audio[start:end, 1] = (l_mid - l_side) + (h_mid - h_side)
+
+    del low
+    return audio
 
 
 def apply_pedalboard_chain(audio: np.ndarray, sr: int, plugins: list[Any]) -> np.ndarray:
-    """Run Spotify Pedalboard plugins on (samples, 2) float64 audio safely."""
+    """Run Spotify Pedalboard plugins on (samples, 2) float32 audio safely."""
     if not plugins:
         return audio
     board = Pedalboard(plugins)
     cs = np.ascontiguousarray(audio.T, dtype=np.float32)
     processed = board(cs, sr)
-    return processed.T.astype(np.float64)
+    del cs
+    out = np.ascontiguousarray(processed.T, dtype=np.float32)
+    del processed
+    return out
 
 
 def apply_soft_saturation(audio: np.ndarray, drive: float) -> np.ndarray:
-    """Apply subtle tanh harmonic saturation for warmth/glue."""
+    """Apply subtle tanh harmonic saturation in-place."""
     if drive <= 0.0:
         return audio
-    k = 1.0 + float(drive) * 2.5
-    norm = math.tanh(k)
-    return np.tanh(audio * k) / norm
+    k = np.float32(1.0 + float(drive) * 2.5)
+    norm = np.float32(math.tanh(float(k)))
+    audio *= k
+    np.tanh(audio, out=audio)
+    audio /= norm
+    return audio
 
 
-def _soft_clip_peaks(audio: np.ndarray, knee_start: float = 0.92) -> np.ndarray:
-    """Softly round extreme transients above knee_start before brickwall limiting."""
+def _soft_clip_peaks_inplace(audio: np.ndarray, knee_start: float = 0.92) -> np.ndarray:
+    """Softly round extreme transients above knee_start in-place (low RAM)."""
+    knee = np.float32(knee_start)
+    headroom = np.float32(max(1.0 - knee_start, 1e-6))
     abs_x = np.abs(audio)
-    mask = abs_x > knee_start
-    if not np.any(mask):
-        return audio
-    out = audio.copy()
-    excess = abs_x[mask] - knee_start
-    headroom = 1.0 - knee_start
-    shaped = knee_start + headroom * np.tanh(excess / max(headroom, 1e-6))
-    out[mask] = np.sign(audio[mask]) * shaped
-    return out
+    mask = abs_x > knee
+    if np.any(mask):
+        vals = audio[mask]
+        excess = abs_x[mask] - knee
+        shaped = knee + headroom * np.tanh(excess / headroom)
+        audio[mask] = np.sign(vals) * shaped
+    del abs_x, mask
+    return audio
 
 
 def loudness_normalize_and_limit(
@@ -269,22 +310,22 @@ def loudness_normalize_and_limit(
     target_lufs: float,
     ceiling_dbtp: float,
 ) -> np.ndarray:
-    """Iteratively hit target LUFS while strictly respecting True Peak ceiling."""
-    work = audio.copy()
+    """Iteratively hit target LUFS while strictly respecting True Peak ceiling (low RAM)."""
+    work = audio
+    limiter_plugins = [
+        BrickwallLimiter(ceiling_db=float(ceiling_dbtp), release_ms=60.0, true_peak=True)
+    ]
 
     for _ in range(3):
         cur_lufs = measure_lufs(work, sr)
         if cur_lufs <= -65.0:
             break
         diff_db = float(np.clip(target_lufs - cur_lufs, -24.0, 24.0))
-        gain_lin = 10.0 ** (diff_db / 20.0)
-        work = work * gain_lin
-        work = _soft_clip_peaks(work, knee_start=0.92)
-        work = apply_pedalboard_chain(
-            work,
-            sr,
-            [BrickwallLimiter(ceiling_db=float(ceiling_dbtp), release_ms=60.0, true_peak=True)],
-        )
+        gain_lin = np.float32(10.0 ** (diff_db / 20.0))
+        work *= gain_lin
+        work = _soft_clip_peaks_inplace(work, knee_start=0.92)
+        work = apply_pedalboard_chain(work, sr, limiter_plugins)
+        gc.collect()
         new_lufs = measure_lufs(work, sr)
         if abs(new_lufs - target_lufs) <= 0.25:
             break
@@ -292,7 +333,7 @@ def loudness_normalize_and_limit(
     tp = measure_true_peak_dbtp(work)
     if tp > ceiling_dbtp:
         trim_db = (ceiling_dbtp - tp) - 0.05
-        work = work * (10.0 ** (trim_db / 20.0))
+        work *= np.float32(10.0 ** (trim_db / 20.0))
 
     return work
 
@@ -346,22 +387,25 @@ def _match_length(audio: np.ndarray, target_samples: int) -> np.ndarray:
     if audio.shape[0] == target_samples:
         return audio
     if audio.shape[0] > target_samples:
-        return audio[:target_samples]
-    pad = np.zeros((target_samples - audio.shape[0], audio.shape[1]), dtype=audio.dtype)
+        return np.ascontiguousarray(audio[:target_samples], dtype=np.float32)
+    pad = np.zeros((target_samples - audio.shape[0], audio.shape[1]), dtype=np.float32)
     return np.vstack([audio, pad])
 
 
 def _estimate_bpm_and_pulse(audio: np.ndarray, sr: int) -> tuple[float, float]:
     """Estimate BPM (65-165) and rhythmic pulse strength using scipy onset autocorrelation."""
-    mono = 0.5 * (audio[:, 0] + audio[:, 1])
-    if len(mono) < sr * 2:
+    n = audio.shape[0]
+    if n < sr * 2:
         return 100.0, 0.0
 
     max_samples = sr * 45
-    if len(mono) > max_samples:
-        start = (len(mono) - max_samples) // 2
-        mono = mono[start : start + max_samples]
+    if n > max_samples:
+        start = (n - max_samples) // 2
+        seg = audio[start : start + max_samples]
+    else:
+        seg = audio
 
+    mono = 0.5 * (seg[:, 0] + seg[:, 1])
     sos_bp = signal.butter(3, [45.0, 220.0], btype="bandpass", fs=sr, output="sos")
     kick_band = signal.sosfiltfilt(sos_bp, mono)
 
@@ -408,6 +452,8 @@ def analyze_track_and_recommend_preset(audio: np.ndarray, sr: int) -> dict[str, 
         noverlap=nperseg // 2,
         scaling="spectrum",
     )
+    del mono
+
     total_energy = float(np.sum(psd[(freqs >= 30.0) & (freqs <= 16000.0)])) + 1e-15
     bass_e = float(np.sum(psd[(freqs >= 35.0) & (freqs <= 130.0)]))
     mid_e = float(np.sum(psd[(freqs >= 350.0) & (freqs <= 3500.0)]))
@@ -472,7 +518,7 @@ def process_remaster(
     reference_path: Path | None = None,
     override_reference_tweaks: bool = False,
 ) -> dict[str, Any]:
-    """Run full remastering pipeline inside job_dir (system tempfile)."""
+    """Run full remastering pipeline inside job_dir with minimal RAM footprint."""
     job_dir.mkdir(parents=True, exist_ok=True)
 
     decoded_orig_wav = job_dir / "_decoded_original.wav"
@@ -481,6 +527,19 @@ def process_remaster(
     try:
         orig_audio, sr, meta = decode_to_48k_stereo(input_path, decoded_orig_wav, ffmpeg_exe)
         orig_samples = orig_audio.shape[0]
+
+        # Measure original & write preview BEFORE remastering so we never hold 2 full copies in RAM
+        before_metrics = {
+            "lufs": measure_lufs(orig_audio, sr),
+            "true_peak_dbtp": measure_true_peak_dbtp(orig_audio),
+            "dynamic_range_db": measure_dynamic_range_db(orig_audio, sr),
+        }
+        spec_before = compute_spectrum(orig_audio, sr)
+        wave_before = compute_waveform_peaks(orig_audio)
+
+        orig_preview_path = job_dir / "original_preview.wav"
+        np.clip(orig_audio, -1.0, 1.0, out=orig_audio)
+        sf.write(str(orig_preview_path), orig_audio, sr, subtype="PCM_16")
 
         warmth_db = float(np.clip(warmth_db, -6.0, 6.0))
         air_db = float(np.clip(air_db, -6.0, 6.0))
@@ -496,9 +555,14 @@ def process_remaster(
             mg_out_wav = job_dir / "_mg_matched.wav"
             temp_artifacts.extend([decoded_ref_wav, mg_target_wav, mg_ref_wav, mg_out_wav])
 
-            ref_audio, _, _ = decode_to_48k_stereo(reference_path, decoded_ref_wav, ffmpeg_exe)
             sf.write(str(mg_target_wav), orig_audio, sr, subtype="PCM_24")
+            del orig_audio
+            gc.collect()
+
+            ref_audio, _, _ = decode_to_48k_stereo(reference_path, decoded_ref_wav, ffmpeg_exe)
             sf.write(str(mg_ref_wav), ref_audio, sr, subtype="PCM_24")
+            del ref_audio
+            gc.collect()
 
             mg.process(
                 target=str(mg_target_wav),
@@ -506,9 +570,11 @@ def process_remaster(
                 results=[mg.pcm24(str(mg_out_wav))],
                 config=mg.Config(internal_sample_rate=TARGET_SR),
             )
-            remastered, matched_sr = sf.read(str(mg_out_wav), dtype="float64", always_2d=True)
+            remastered, matched_sr = sf.read(str(mg_out_wav), dtype="float32", always_2d=True)
             if matched_sr != sr:
-                remastered = signal.resample_poly(remastered, up=sr, down=matched_sr, axis=0)
+                remastered = signal.resample_poly(
+                    remastered, up=sr, down=matched_sr, axis=0
+                ).astype(np.float32)
             remastered = _match_length(remastered, orig_samples)
 
             if override_reference_tweaks:
@@ -526,7 +592,7 @@ def process_remaster(
             else:
                 tp = measure_true_peak_dbtp(remastered)
                 if tp > -0.5:
-                    remastered = remastered * (10.0 ** ((-0.5 - tp) / 20.0))
+                    remastered *= np.float32(10.0 ** ((-0.5 - tp) / 20.0))
             effective_preset_id = "reference"
         else:
             if mode == "auto":
@@ -560,6 +626,9 @@ def process_remaster(
 
             plugins = _build_preset_plugins(preset_cfg, warmth_db=warmth_db, air_db=air_db)
             remastered = apply_pedalboard_chain(orig_audio, sr, plugins)
+            del orig_audio
+            gc.collect()
+
             remastered = apply_ms_stereo_width(
                 remastered,
                 sr,
@@ -572,29 +641,20 @@ def process_remaster(
             remastered = _match_length(remastered, orig_samples)
             effective_preset_id = canonical_id
 
-        before_metrics = {
-            "lufs": measure_lufs(orig_audio, sr),
-            "true_peak_dbtp": measure_true_peak_dbtp(orig_audio),
-            "dynamic_range_db": measure_dynamic_range_db(orig_audio, sr),
-        }
         after_metrics = {
             "lufs": measure_lufs(remastered, sr),
             "true_peak_dbtp": measure_true_peak_dbtp(remastered),
             "dynamic_range_db": measure_dynamic_range_db(remastered, sr),
         }
 
-        spec_before = compute_spectrum(orig_audio, sr)
         spec_after = compute_spectrum(remastered, sr)
-        wave_before = compute_waveform_peaks(orig_audio)
         wave_after = compute_waveform_peaks(remastered)
 
-        # Sample-aligned 16-bit 48kHz previews
-        orig_preview_path = job_dir / "original_preview.wav"
-        remaster_preview_path = job_dir / "remastered_preview.wav"
-        sf.write(str(orig_preview_path), np.clip(orig_audio, -1.0, 1.0), sr, subtype="PCM_16")
-        sf.write(str(remaster_preview_path), np.clip(remastered, -1.0, 1.0), sr, subtype="PCM_16")
+        np.clip(remastered, -1.0, 1.0, out=remastered)
 
-        # High-quality deliverables stored inside temp job_dir for download
+        remaster_preview_path = job_dir / "remastered_preview.wav"
+        sf.write(str(remaster_preview_path), remastered, sr, subtype="PCM_16")
+
         safe_stem = _sanitize_stem(original_stem)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         mode_tag = "MatchRef" if effective_preset_id == "reference" else effective_preset_id
@@ -604,7 +664,9 @@ def process_remaster(
         wav_24_path = job_dir / "remastered_24bit_48khz.wav"
         mp3_320_path = job_dir / "remastered_320kbps.mp3"
 
-        sf.write(str(wav_24_path), np.clip(remastered, -1.0, 1.0), sr, subtype="PCM_24")
+        sf.write(str(wav_24_path), remastered, sr, subtype="PCM_24")
+        del remastered
+        gc.collect()
 
         _run_ffmpeg(
             ffmpeg_exe,
@@ -658,3 +720,4 @@ def process_remaster(
     finally:
         for artifact in temp_artifacts:
             artifact.unlink(missing_ok=True)
+        gc.collect()

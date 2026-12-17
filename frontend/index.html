@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tín Jay Remaster — Võ Chánh Tín / Tín Jay Official MV AI</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">TJ</div>
+        <div>
+          <h1>Tín Jay Remaster <span class="pro-badge">CLOUD</span></h1>
+          <p class="brand-sub">Võ Chánh Tín / Tín Jay Official MV AI — Làm sạch &amp; Master nhạc Suno AI</p>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="cloud-pill" id="cloudPill">
+          <span>☁️ Tối đa 60MB/file • Tự dọn sau 15 phút</span>
+        </div>
+        <div class="health-pill" id="healthPill" title="Trạng thái hệ thống DSP &amp; FFmpeg">
+          <span class="dot"></span>
+          <span id="healthText">Đang kiểm tra FFmpeg &amp; DSP...</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Health warning banner (hidden when OK) -->
+    <div class="alert-banner hidden" id="healthWarning"></div>
+
+    <!-- Main 2-column studio layout -->
+    <main class="studio-grid">
+      <!-- LEFT COLUMN: Input, Mode, Presets, Sliders -->
+      <section class="panel controls-panel">
+        <div class="panel-section">
+          <div class="section-title-row">
+            <h2>1. Tải nhạc gốc (Suno AI)</h2>
+            <span class="hint-chip">MP3 / WAV / FLAC</span>
+          </div>
+
+          <div class="dropzone" id="sourceDropzone" tabindex="0" role="button" aria-label="Tải file nhạc gốc">
+            <input type="file" id="sourceFileInput" accept=".mp3,.wav,.flac,.m4a,.ogg,.aac" hidden />
+            <div class="dropzone-empty" id="sourceEmpty">
+              <div class="drop-icon">🎵</div>
+              <p class="drop-main">Kéo thả file nhạc vào đây hoặc <span>chọn từ máy</span></p>
+              <p class="drop-sub">Hỗ trợ MP3, WAV, FLAC, M4A (tối đa 60MB/file)</p>
+            </div>
+            <div class="dropzone-filled hidden" id="sourceFilled">
+              <div class="file-badge">GỐC</div>
+              <div class="file-meta">
+                <strong id="sourceFileName">—</strong>
+                <span id="sourceFileSize">—</span>
+              </div>
+              <button type="button" class="btn-icon" id="clearSourceBtn" title="Đổi file khác">✕</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <div class="section-title-row">
+            <h2>2. Chọn chế độ Remaster</h2>
+          </div>
+
+          <div class="mode-tabs" role="tablist">
+            <button type="button" class="mode-tab active" id="tabPreset" data-mode="preset">
+              ⚡ Preset 1-Chạm
+            </button>
+            <button type="button" class="mode-tab" id="tabReference" data-mode="reference">
+              🎯 Match Reference (Bài mẫu)
+            </button>
+          </div>
+
+          <!-- Preset Mode Content -->
+          <div id="presetModeBox" class="mode-box">
+            <button type="button" class="btn-auto-smart" id="autoOneTouchBtn" disabled>
+              <span class="btn-spinner hidden" id="autoSpinner"></span>
+              <span id="autoBtnText">⚡ AUTO 1-CHẠM THÔNG MINH — Tự phân tích &amp; chọn Preset</span>
+            </button>
+            <div class="auto-detect-banner hidden" id="autoDetectBanner"></div>
+            <div class="preset-grid" id="presetGrid"></div>
+          </div>
+
+          <!-- Match Reference Mode Content -->
+          <div id="referenceModeBox" class="mode-box hidden">
+            <p class="ref-explain">
+              Tải lên 1 bài hát chuẩn thương mại để <strong>Matchering</strong> tự động đồng bộ màu âm (EQ) và độ căng (LUFS) sang bài Suno AI của bạn.
+            </p>
+            <div class="dropzone dropzone-compact" id="refDropzone" tabindex="0" role="button" aria-label="Tải file bài hát mẫu">
+              <input type="file" id="refFileInput" accept=".mp3,.wav,.flac,.m4a,.ogg,.aac" hidden />
+              <div class="dropzone-empty" id="refEmpty">
+                <div class="drop-icon">🎧</div>
+                <p class="drop-main">Kéo thả bài hát mẫu hoặc <span>chọn file</span></p>
+                <p class="drop-sub">Tối đa 60MB • Khuyên dùng WAV/FLAC hoặc MP3 320kbps</p>
+              </div>
+              <div class="dropzone-filled hidden" id="refFilled">
+                <div class="file-badge ref">MẪU</div>
+                <div class="file-meta">
+                  <strong id="refFileName">—</strong>
+                  <span id="refFileSize">—</span>
+                </div>
+                <button type="button" class="btn-icon" id="clearRefBtn" title="Xóa bài mẫu">✕</button>
+              </div>
+            </div>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="overrideRefCheckbox" />
+              <span>Áp dụng thêm 4 thanh trượt tinh chỉnh tay bên dưới sau khi Match Reference</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <div class="section-title-row">
+            <h2>3. Tinh chỉnh nhanh (Can thiệp tay)</h2>
+            <button type="button" class="btn-link" id="resetSlidersBtn">Đặt lại mặc định</button>
+          </div>
+
+          <div class="sliders-stack" id="slidersContainer">
+            <div class="slider-item">
+              <div class="slider-header">
+                <label for="sliderWarmth">Độ ấm (Warmth / Bass)</label>
+                <span class="slider-val" id="valWarmth">0.0 dB</span>
+              </div>
+              <input type="range" id="sliderWarmth" min="-6" max="6" step="0.5" value="0" />
+              <p class="slider-hint">Tăng giảm độ dày dải trầm &amp; ấm giọng (110Hz)</p>
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-header">
+                <label for="sliderAir">Độ sáng &amp; chi tiết (Air / Clarity)</label>
+                <span class="slider-val" id="valAir">0.0 dB</span>
+              </div>
+              <input type="range" id="sliderAir" min="-6" max="6" step="0.5" value="0" />
+              <p class="slider-hint">Làm thoáng vocal và độ chi tiết dải cao (9.5kHz)</p>
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-header">
+                <label for="sliderWidth">Độ rộng không gian (Stereo Width)</label>
+                <span class="slider-val" id="valWidth">128 %</span>
+              </div>
+              <input type="range" id="sliderWidth" min="50" max="160" step="1" value="128" />
+              <p class="slider-hint">Mở rộng trường âm M/S (giữ Mono dải siêu trầm)</p>
+            </div>
+
+            <div class="slider-item">
+              <div class="slider-header">
+                <label for="sliderLufs">Độ căng / lớn (Loudness Target LUFS)</label>
+                <span class="slider-val" id="valLufs">-13.5 LUFS</span>
+              </div>
+              <input type="range" id="sliderLufs" min="-18" max="-7" step="0.5" value="-13.5" />
+              <p class="slider-hint">Chuẩn -14 đến -12 LUFS nghe mượt; -11 đến -9.5 LUFS cho Dance/Remix</p>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="btn-primary-action" id="processBtn" disabled>
+          <span class="btn-spinner hidden" id="processSpinner"></span>
+          <span id="processBtnText">✨ BẮT ĐẦU REMASTER NGAY</span>
+        </button>
+        <p class="error-inline hidden" id="processError"></p>
+      </section>
+
+      <!-- RIGHT COLUMN: A/B Player, Telemetry Meters, EQ Spectrum, Export -->
+      <section class="panel monitor-panel">
+        <!-- Placeholder before first run -->
+        <div class="empty-monitor" id="emptyMonitor">
+          <div class="empty-wave-art" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <h3>Sẵn sàng làm sạch &amp; Master bản nhạc của bạn</h3>
+          <p>
+            Tải file MP3/WAV xuất từ Suno AI ở cột bên trái, chọn Preset 1-Chạm (hoặc bấm <strong>AUTO 1-CHẠM THÔNG MINH</strong>), rồi nghe thử A/B trước khi tải thành phẩm về máy.
+          </p>
+          <ul class="feature-checklist">
+            <li>✓ 6 Preset 1-Chạm chuyên biệt: Ballad, Pop, Bolero, Vinahouse, Cha-cha-cha, Clean Suno AI</li>
+            <li>✓ Nghe thử A/B tức thì tại đúng giây đang phát + Cân bằng âm lượng Loudness Matched</li>
+            <li>✓ Tải xuống WAV 24-bit 48kHz (dựng MV CapCut) &amp; MP3 320kbps</li>
+          </ul>
+        </div>
+
+        <!-- Results workspace -->
+        <div class="results-workspace hidden" id="resultsWorkspace">
+          <!-- A/B Player -->
+          <div class="panel-section ab-player-card">
+            <div class="section-title-row">
+              <h2>4. Trình phát so sánh A/B tức thì</h2>
+              <span class="shortcut-hint">Phím tắt: <b>Space</b> Phát/Dừng • <b>A / B / Tab</b> Đổi kênh</span>
+            </div>
+
+            <div class="ab-toggle-row">
+              <button type="button" class="ab-btn" id="btnChannelA" data-channel="A">
+                <span class="ab-tag">A</span> Bản Gốc (Suno AI)
+              </button>
+              <button type="button" class="ab-btn active-b" id="btnChannelB" data-channel="B">
+                <span class="ab-tag">B</span> Bản Remaster (Tín Jay)
+              </button>
+            </div>
+
+            <div class="loudness-match-bar">
+              <label class="switch-label" for="loudnessMatchToggle">
+                <input type="checkbox" id="loudnessMatchToggle" />
+                <span>⚖️ Cân bằng âm lượng A/B (Loudness Matched)</span>
+              </label>
+              <span class="loudness-match-info" id="loudnessMatchInfo">Đang phát mức âm lượng thật</span>
+            </div>
+
+            <div class="waveform-wrap">
+              <canvas id="waveformCanvas" width="840" height="118"></canvas>
+              <div class="waveform-loading hidden" id="audioLoadingOverlay">Đang nạp âm thanh A/B không độ trễ...</div>
+            </div>
+
+            <div class="transport-bar">
+              <div class="transport-left">
+                <button type="button" class="btn-play" id="playPauseBtn" title="Phát / Tạm dừng (Space)">▶ Phát</button>
+                <button type="button" class="btn-ghost" id="stopBtn" title="Dừng và về đầu bài">■</button>
+                <button type="button" class="btn-ghost" id="loopBtn" title="Lặp lại đoạn nhạc">🔁 Lặp</button>
+                <span class="time-readout" id="timeReadout">00:00 / 00:00</span>
+              </div>
+              <div class="transport-right">
+                <label for="volumeSlider" class="vol-label">🔊 Âm lượng</label>
+                <input type="range" id="volumeSlider" min="0" max="1" step="0.02" value="0.9" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Before / After Telemetry -->
+          <div class="panel-section">
+            <div class="section-title-row">
+              <h2>Thông số Trước / Sau Remaster</h2>
+              <span class="hint-chip" id="resultModeBadge">—</span>
+            </div>
+
+            <div class="metrics-grid">
+              <div class="metric-card">
+                <div class="metric-title">Độ lớn tổng thể (LUFS)</div>
+                <div class="metric-compare">
+                  <div><small>Trước</small><strong class="val-before" id="mBeforeLufs">—</strong></div>
+                  <div class="arrow">→</div>
+                  <div><small>Sau</small><strong class="val-after" id="mAfterLufs">—</strong></div>
+                </div>
+                <div class="metric-delta" id="mDeltaLufs">—</div>
+              </div>
+
+              <div class="metric-card">
+                <div class="metric-title">Đỉnh thực (True Peak dBTP)</div>
+                <div class="metric-compare">
+                  <div><small>Trước</small><strong class="val-before" id="mBeforePeak">—</strong></div>
+                  <div class="arrow">→</div>
+                  <div><small>Sau</small><strong class="val-after safe" id="mAfterPeak">—</strong></div>
+                </div>
+                <div class="metric-delta" id="mDeltaPeak">—</div>
+              </div>
+
+              <div class="metric-card">
+                <div class="metric-title">Dải động (Dynamic Range)</div>
+                <div class="metric-compare">
+                  <div><small>Trước</small><strong class="val-before" id="mBeforeDr">—</strong></div>
+                  <div class="arrow">→</div>
+                  <div><small>Sau</small><strong class="val-after" id="mAfterDr">—</strong></div>
+                </div>
+                <div class="metric-delta" id="mDeltaDr">—</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Spectrum Chart -->
+          <div class="panel-section">
+            <div class="section-title-row">
+              <h2>5. Biểu đồ phổ tần (EQ / Spectrum)</h2>
+              <div class="legend-row">
+                <span class="legend-item"><i class="swatch orig"></i> Bản Gốc</span>
+                <span class="legend-item"><i class="swatch rem"></i> Bản Remaster</span>
+              </div>
+            </div>
+            <div class="spectrum-wrap">
+              <canvas id="spectrumCanvas" width="840" height="230"></canvas>
+              <div class="spectrum-tooltip hidden" id="spectrumTooltip"></div>
+            </div>
+          </div>
+
+          <!-- Export Section -->
+          <div class="panel-section export-section">
+            <div class="section-title-row">
+              <h2>6. Tải file thành phẩm chất lượng cao</h2>
+              <span class="hint-chip">48kHz Stereo</span>
+            </div>
+
+            <div class="cloud-ttl-banner">
+              ⏱️ File thành phẩm được lưu tạm trên Cloud và <strong>tự động xóa sau 15 phút</strong> — hãy tải về máy ngay sau khi nghe thử A/B.
+            </div>
+
+            <div class="export-buttons">
+              <a class="btn-export wav" id="downloadWavBtn" href="#" download>
+                <div>
+                  <strong>⬇ Tải WAV 24-bit / 48kHz</strong>
+                  <span>Chuẩn dựng MV trên CapCut PC</span>
+                </div>
+                <span class="size-pill" id="wavSizeBadge">—</span>
+              </a>
+              <a class="btn-export mp3" id="downloadMp3Btn" href="#" download>
+                <div>
+                  <strong>⬇ Tải MP3 320kbps</strong>
+                  <span>Chất lượng cao nhất, gọn nhẹ chia sẻ</span>
+                </div>
+                <span class="size-pill" id="mp3SizeBadge">—</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Branded Footer -->
+    <footer class="app-footer">
+      <strong>Tín Jay Remaster — Võ Chánh Tín / Tín Jay Official MV AI</strong>
+      <span>Mastering tự động nhạc Suno AI (CPU Cloud • WAV 24-bit 48kHz &amp; MP3 320kbps)</span>
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -51,6 +51,26 @@ pinned: false
 
 ---
 
+## Cấu hình bộ đếm uy tín (Social Proof — lưu vĩnh viễn trên Render)
+
+Ứng dụng hiển thị 2 nhãn nhỏ ở góc trên bên phải header:
+- `👁 Lượt ghé thăm: [số]` (chỉ cộng `+1` mỗi phiên trình duyệt bằng `sessionStorage` để F5 không cộng ảo)
+- `🎵 Đã xử lý: [số] bài` (chỉ cộng `+1` khi `POST /api/remaster` xử lý thành công)
+
+Vì Render gói Free xóa ổ đĩa khi restart/sleep, bộ đếm **không lưu file local** mà gọi **Upstash Redis REST API** (miễn phí, lưu vĩnh viễn) với cơ chế **fail-safe** (lỗi mạng/chưa cấu hình sẽ giữ dấu `—`, không ảnh hưởng chức năng Remaster).
+
+### Biến môi trường trên Render (Settings → Environment)
+1. Tạo database miễn phí tại [console.upstash.com](https://console.upstash.com) (Redis → REST API).
+2. Thêm các biến môi trường sau vào Web Service trên Render:
+   - `UPSTASH_REDIS_REST_URL`: URL REST của Upstash (dạng `https://xxx.upstash.io`)
+   - `UPSTASH_REDIS_REST_TOKEN`: Token REST của Upstash
+   - `STATS_INITIAL_TRACKS`: Số bài khởi tạo cộng thêm (mặc định `3`)
+   - `STATS_INITIAL_VISITS`: Số lượt ghé thăm khởi tạo cộng thêm (mặc định `0`)
+   - `STATS_KEY_PREFIX`: *(tùy chọn)* tiền tố key Redis (mặc định `tinjay_remaster_cloud`)
+   - `COUNTERAPI_NAMESPACE`: *(tùy chọn dự phòng nếu không dùng Upstash mà dùng CounterAPI)*
+
+---
+
 ## Cách 3: Chạy thử bằng Docker trên máy cá nhân
 
 ```bash

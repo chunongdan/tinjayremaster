@@ -25,6 +25,7 @@ from backend.dsp_engine import (
 )
 from backend.env_check import check_environment
 from backend.presets import get_public_presets_payload
+from backend.stats_store import get_stats, increment_tracks, increment_visit
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
@@ -155,6 +156,16 @@ async def api_presets() -> dict[str, Any]:
     return get_public_presets_payload()
 
 
+@app.get("/api/stats")
+async def api_stats() -> dict[str, Any]:
+    return await asyncio.to_thread(get_stats)
+
+
+@app.post("/api/stats/visit")
+async def api_stats_visit() -> dict[str, Any]:
+    return await asyncio.to_thread(increment_visit)
+
+
 @app.post("/api/auto-detect")
 async def api_auto_detect(file: UploadFile = File(...)) -> dict[str, Any]:
     env = check_environment()
@@ -252,6 +263,11 @@ async def api_remaster(
             json.dumps(result["files"], ensure_ascii=False),
             encoding="utf-8",
         )
+        try:
+            stats_payload = await asyncio.to_thread(increment_tracks)
+        except Exception:
+            stats_payload = {"ok": False, "provider": "error", "visits": None, "tracks": None}
+        result["stats"] = stats_payload
         return result
     except HTTPException:
         shutil.rmtree(job_dir, ignore_errors=True)

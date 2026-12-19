@@ -119,6 +119,32 @@ html, body {
   white-space: nowrap;
 }
 
+.stat-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 12px;
+  color: #cbd5e1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-pill strong {
+  color: #7dd3fc;
+  font-weight: 700;
+}
+
+.stat-pill-tracks {
+  border-color: rgba(34, 211, 238, 0.34);
+}
+
+.stat-pill-tracks strong {
+  color: var(--cyan);
+}
+
 .health-pill {
   display: inline-flex;
   align-items: center;
@@ -423,6 +449,10 @@ html, body {
 
 .preset-card:hover {
   border-color: var(--border-glow);
+}
+
+.preset-card:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 
 .preset-card.active {

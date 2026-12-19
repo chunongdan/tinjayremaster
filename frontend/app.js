@@ -32,6 +32,8 @@
   const $ = (id) => document.getElementById(id);
 
   const els = {
+    visitCountValue: $("visitCountValue"),
+    trackCountValue: $("trackCountValue"),
     cloudPill: $("cloudPill"),
     healthPill: $("healthPill"),
     healthText: $("healthText"),
@@ -115,6 +117,46 @@
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60);
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
+  const VISIT_SESSION_KEY = "tinjay_cloud_visited_v1";
+
+  function renderStats(stats) {
+    if (!stats || stats.ok !== true) return;
+    if (els.visitCountValue && Number.isFinite(stats.visits)) {
+      els.visitCountValue.textContent = Number(stats.visits).toLocaleString("vi-VN");
+    }
+    if (els.trackCountValue && Number.isFinite(stats.tracks)) {
+      els.trackCountValue.textContent = Number(stats.tracks).toLocaleString("vi-VN");
+    }
+  }
+
+  async function initSocialProofStats() {
+    let alreadyVisited = false;
+    try {
+      alreadyVisited = sessionStorage.getItem(VISIT_SESSION_KEY) === "1";
+    } catch (_) {
+      alreadyVisited = false;
+    }
+
+    try {
+      const res = await fetch(alreadyVisited ? "/api/stats" : "/api/stats/visit", {
+        method: alreadyVisited ? "GET" : "POST",
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.ok === true) {
+        renderStats(data);
+        if (!alreadyVisited) {
+          try {
+            sessionStorage.setItem(VISIT_SESSION_KEY, "1");
+          } catch (_) {}
+        }
+      }
+    } catch (_) {
+      // Fail-safe: keep "—" when offline or stats provider unavailable
+    }
   }
 
   function updateProcessButtonState() {
@@ -366,6 +408,9 @@
       }
 
       state.currentJob = payload;
+      if (payload.stats) {
+        renderStats(payload.stats);
+      }
       await presentResults(payload);
     } catch (err) {
       showError(err.message || "Lỗi không xác định khi remaster.");
@@ -909,4 +954,5 @@
 
   loadHealth();
   loadPresets();
+  initSocialProofStats();
 })();
